@@ -20,9 +20,21 @@
       "mode": "view"
     },
     {
+      "name": "open-with-adobe",
+      "title": "Open with Adobe App",
+      "description": "Open files with the appropriate Adobe application based on file type",
+      "mode": "view"
+    },
+    {
       "name": "photoshop-templates",
       "title": "Photoshop Templates",
       "description": "",
+      "mode": "view"
+    },
+    {
+      "name": "list-zsh-aliases",
+      "title": "List ZSH Aliases",
+      "description": "Browse and copy your ZSH aliases with section filtering",
       "mode": "view"
     }
   ],
