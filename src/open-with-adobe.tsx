@@ -2,6 +2,7 @@ import { Toast, showToast, List, Icon, ActionPanel, Action } from "@raycast/api"
 import { useEffect, useRef, useState } from "react";
 import { extname, basename } from "path";
 import { runAppleScript } from "@raycast/utils";
+import { loadAdobeApps, findPreferredApp, AdobeAppCache } from "./lib/adobe-app-cache";
 
 type AvailableApp = {
   name: string;
@@ -97,52 +98,26 @@ const APP_VARIANTS: Record<string, { bundleIds: string[]; names: string[]; betaN
   },
 };
 
-const PREFERRED_PATHS: Record<string, string[]> = {
-  Photoshop: [
-    "/Applications/Adobe Photoshop 2026/Adobe Photoshop 2026.app",
-    "/Applications/Adobe Photoshop 2025/Adobe Photoshop 2025.app",
-    "/Applications/Adobe Photoshop 2024/Adobe Photoshop 2024.app",
-    "/Applications/Adobe Photoshop 2023/Adobe Photoshop 2023.app",
-    "/Applications/Adobe Photoshop/Adobe Photoshop.app",
-    "/Applications/Adobe Photoshop.app",
-  ],
-};
-
 // Map file extensions to one or more Adobe apps
 const FILE_TYPE_MAP: Record<string, string[]> = {
-  // Photoshop only
   psd: ["Photoshop"],
   psb: ["Photoshop"],
   psdt: ["Photoshop"],
-
-  // Raster formats (can open in both)
   jpg: ["Photoshop", "Illustrator"],
   jpeg: ["Photoshop", "Illustrator"],
   png: ["Photoshop", "Illustrator"],
   gif: ["Photoshop", "Illustrator"],
   tiff: ["Photoshop", "Illustrator"],
   tif: ["Photoshop", "Illustrator"],
-
-  // Vector formats
   svg: ["Illustrator", "Photoshop"],
   eps: ["Illustrator", "Photoshop"],
   ai: ["Illustrator"],
-
-  // InDesign
   indd: ["InDesign"],
   idml: ["InDesign"],
-
-  // Premiere Pro
   prproj: ["Premiere Pro"],
-
-  // After Effects
   aep: ["After Effects"],
   aet: ["After Effects"],
-
-  // Acrobat
   pdf: ["Acrobat"],
-
-  // Bridge
   xmp: ["Bridge"],
 };
 
@@ -150,11 +125,15 @@ export default function Command() {
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [appCache, setAppCache] = useState<AdobeAppCache | null>(null);
   const autoOpenedRef = useRef(false);
 
   useEffect(() => {
     async function getFinderSelection() {
       try {
+        const cache = await loadAdobeApps();
+        setAppCache(cache);
+
         const script = `
           tell application "Finder"
             try
@@ -193,8 +172,8 @@ export default function Command() {
 
           const availableApps: AvailableApp[] = [];
           for (const app of possibleApps) {
-            const foundPath = await findAppPath(app);
-            availableApps.push({ name: app, path: foundPath ?? undefined });
+            const preferred = findPreferredApp(cache.apps, app, { preferBeta: false });
+            availableApps.push({ name: app, path: preferred?.path });
           }
 
           fileEntries.push({
@@ -224,101 +203,6 @@ export default function Command() {
 
     getFinderSelection();
   }, []);
-
-  async function findAppPath(appName: string): Promise<string | null> {
-    const variants = APP_VARIANTS[appName] ?? {
-      bundleIds: [],
-      names: ["Adobe " + appName, appName],
-    };
-
-    const preferredPaths = PREFERRED_PATHS[appName] ?? [];
-    for (const path of preferredPaths) {
-      const exists = await runAppleScript(`
-        try
-          do shell script "test -d " & quoted form of "${path}"
-          return "true"
-        on error
-          return "false"
-        end try
-      `);
-      if (exists.trim() === "true") return path;
-    }
-
-    const bundleIds = `{${variants.bundleIds.map((id) => `"${id}"`).join(", ")}}`;
-    const betaBundleIds = `{${(variants.betaBundleIds ?? []).map((id) => `"${id}"`).join(", ")}}`;
-    const names = `{${variants.names.map((n) => `"${n}"`).join(", ")}}`;
-    const betaNames = `{${(variants.betaNames ?? []).map((n) => `"${n}"`).join(", ")}}`;
-
-    const script = `
-      set bundleIds to ${bundleIds}
-      set betaBundleIds to ${betaBundleIds}
-      set nameCandidates to ${names}
-      set betaNameCandidates to ${betaNames}
-
-      set stableCandidates to {}
-      set betaCandidate to ""
-
-      -- Try explicit /Applications/<Name>/<Name>.app and /Applications/<Name>.app, skipping Beta
-      repeat with nm in nameCandidates
-        set nmText to nm as text
-        if nmText does not contain "Beta" then
-          set folderPath to "/Applications/" & nmText & "/" & nmText & ".app"
-          try
-            do shell script "test -d " & quoted form of folderPath
-            set end of stableCandidates to folderPath
-          end try
-          set directPath to "/Applications/" & nmText & ".app"
-          try
-            do shell script "test -d " & quoted form of directPath
-            set end of stableCandidates to directPath
-          end try
-        end if
-      end repeat
-
-      if (count of stableCandidates) > 0 then return item 1 of stableCandidates
-
-      repeat with bid in bundleIds
-        try
-          set foundPath to do shell script "mdfind \"kMDItemCFBundleIdentifier == '" & bid & "'\" | head -n 1"
-          if foundPath is not "" and foundPath does not contain "Beta" then set end of stableCandidates to foundPath
-        end try
-      end repeat
-
-      repeat with nm in nameCandidates
-        try
-          set foundPath to do shell script "mdfind \"kMDItemDisplayName == '" & nm & ".app'\" | head -n 1"
-          if foundPath is not "" and foundPath does not contain "Beta" then set end of stableCandidates to foundPath
-        end try
-      end repeat
-
-      if (count of stableCandidates) > 0 then return item 1 of stableCandidates
-
-      repeat with bid in betaBundleIds
-        try
-          set foundPath to do shell script "mdfind \"kMDItemCFBundleIdentifier == '" & bid & "'\" | head -n 1"
-          if foundPath is not "" then set betaCandidate to foundPath
-        end try
-      end repeat
-
-      repeat with nm in betaNameCandidates
-        try
-          set foundPath to do shell script "mdfind \"kMDItemDisplayName == '" & nm & ".app'\" | head -n 1"
-          if foundPath is not "" then set betaCandidate to foundPath
-        end try
-      end repeat
-
-      if betaCandidate is not "" then return betaCandidate
-      return ""
-    `;
-
-    try {
-      const result = await runAppleScript(script);
-      const trimmed = result.trim();
-      return trimmed.length > 0 ? trimmed : null;
-    } catch {
-      return null;
-    }
-  }
 
   async function openFileWithApp(filePath: string, application: string, appPath?: string) {
     const variants = APP_VARIANTS[application] ?? {
@@ -363,9 +247,7 @@ export default function Command() {
         end try
       end repeat
 
-      -- 4) if we got here and resolvedAppPath is beta, still avoid it; only use beta if no stable works
-      
-      -- 5) beta bundle IDs
+      -- 4) beta bundle IDs
       repeat with bid in betaBundleIds
         try
           do shell script "open -b " & bid & " " & quoted form of filePath
@@ -373,7 +255,7 @@ export default function Command() {
         end try
       end repeat
 
-      -- 6) beta names
+      -- 5) beta names
       repeat with candidate in betaNameCandidates
         try
           do shell script "open -Ra " & quoted form of candidate & " " & quoted form of filePath
@@ -409,11 +291,7 @@ export default function Command() {
           description="Select Adobe files (.psd, .ai, .pdf, etc.) in Finder and run this command again"
         />
       ) : files.length === 0 ? (
-        <List.EmptyView
-          icon={Icon.Document}
-          title="No supported files"
-          description="Please select Adobe files in Finder"
-        />
+        <List.EmptyView icon={Icon.Document} title="No supported files" description="Please select Adobe files in Finder" />
       ) : (
         files.map((file) => {
           const apps = file.availableApps;
