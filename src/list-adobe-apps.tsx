@@ -1,4 +1,5 @@
 import { ActionPanel, Action, Icon, List, showToast, Toast } from "@raycast/api";
+import { useState } from "react";
 import { readdirSync, existsSync } from "fs";
 import { join } from "path";
 import { execSync } from "child_process";
@@ -96,16 +97,94 @@ function scanAdobeApplications(): Record<string, AppEntry[]> {
   return multiGroups;
 }
 
-const QUICK_PRODUCTS = ["Photoshop", "Illustrator", "Premiere", "After Effects"];
+const QUICK_PRODUCTS = ["Photoshop", "Illustrator", "Premiere Pro", "After Effects"];
+
+const CATEGORIES = {
+  quick: "Quick Links",
+  all: "All",
+  design: "Design",
+  singles: "Singles",
+  video: "Video Editing",
+};
+
+const DESIGN_PRODUCTS = ["Photoshop", "Illustrator", "InDesign"];
+const VIDEO_PRODUCTS = ["Premiere Pro", "After Effects", "Media Encoder"];
 
 export default function Command() {
+  const [category, setCategory] = useState<string>("quick");
   const allGroups = scanAdobeApplications();
 
+  // Separate design, video, and singles groups
+  const designGroups: Record<string, AppEntry[]> = {};
+  const videoGroups: Record<string, AppEntry[]> = {};
+  const singlesGroup: AppEntry[] = [];
+  const allAppsGroups: Record<string, AppEntry[]> = {};
+
+  for (const [key, apps] of Object.entries(allGroups)) {
+    allAppsGroups[key] = apps; // Add to allAppsGroups
+    
+    if (key === "Single") {
+      // For single apps, categorize them individually
+      for (const app of apps) {
+        const isVideo = VIDEO_PRODUCTS.some((p) => {
+          const productFirstWord = p.toLowerCase().split(" ")[0];
+          return app.title.toLowerCase().includes(productFirstWord);
+        });
+        const isDesign = DESIGN_PRODUCTS.some((p) => 
+          app.title.toLowerCase().includes(p.toLowerCase().split(" ")[0])
+        );
+        
+        if (isVideo) {
+          if (!videoGroups[app.title]) videoGroups[app.title] = [];
+          videoGroups[app.title].push(app);
+        } else if (isDesign) {
+          if (!designGroups[app.title]) designGroups[app.title] = [];
+          designGroups[app.title].push(app);
+        } else {
+          singlesGroup.push(app);
+        }
+      }
+    } else {
+      let isVideo = VIDEO_PRODUCTS.some((p) => {
+        const productFirstWord = p.toLowerCase().split(" ")[0];
+        return key.toLowerCase().includes(productFirstWord);
+      });
+      let isDesign = DESIGN_PRODUCTS.some((p) => key.toLowerCase().includes(p.toLowerCase().split(" ")[0]));
+      
+      if (isVideo) {
+        videoGroups[key] = apps;
+      } else if (isDesign) {
+        designGroups[key] = apps;
+      }
+    }
+  }
+
+  // Create ordered design groups following the DESIGN_PRODUCTS order
+  const orderedDesignGroups: Record<string, AppEntry[]> = {};
+  for (const product of DESIGN_PRODUCTS) {
+    const matchingKey = Object.keys(designGroups).find((k) =>
+      k.toLowerCase().includes(product.toLowerCase())
+    );
+    if (matchingKey) {
+      orderedDesignGroups[matchingKey] = designGroups[matchingKey];
+    }
+  }
+
+  // Create ordered video groups following the VIDEO_PRODUCTS order
+  const orderedVideoGroups: Record<string, AppEntry[]> = {};
+  for (const product of VIDEO_PRODUCTS) {
+    const productFirstWord = product.toLowerCase().split(" ")[0];
+    const matchingKey = Object.keys(videoGroups).find((k) =>
+      k.toLowerCase().includes(productFirstWord)
+    );
+    if (matchingKey) {
+      orderedVideoGroups[matchingKey] = videoGroups[matchingKey];
+    }
+  }
+
   // build quick access by picking the top (Latest non-beta) entry for each desired product
-  // This must happen BEFORE we filter out single-item groups
   const quick: AppEntry[] = [];
   for (const prod of QUICK_PRODUCTS) {
-    // Search in all groups (including those that will become Single)
     const allGroupsBeforeSingleFilter = (() => {
       const appsDir = "/Applications";
       const entries = readdirSync(appsDir, { withFileTypes: true })
@@ -178,45 +257,27 @@ export default function Command() {
   }
 
   return (
-    <List>
-      <List.Section title="Quick Access">
-        {quick.map((app, idx) => (
-          <List.Item
-            key={app.title}
-            title={`${idx + 1}. ${app.title}`}
-            subtitle={app.variant}
-            icon={app.appPath ? { fileIcon: app.appPath } : "app"}
-            actions={
-              <ActionPanel>
-                <Action
-                  title="Open"
-                  icon={Icon.Launch}
-                  shortcut={{ modifiers: ["cmd"], key: String(idx + 1) }}
-                  onAction={() => {
-                    try {
-                      const p = app.appPath;
-                      if (!p) {
-                        showToast(Toast.Style.Failure, "Not found", `${app.title} not found`);
-                        return;
-                      }
-                      execSync(`open "${p}"`);
-                    } catch (e) {
-                      showToast(Toast.Style.Failure, "Error", `Could not open ${app.title}`);
-                    }
-                  }}
-                />
-              </ActionPanel>
-            }
-          />
-        ))}
-      </List.Section>
-
-      {Object.entries(allGroups).map(([category, apps]) => (
-        <List.Section key={category} title={category}>
-          {apps.map((app) => (
+    <List
+      searchBarAccessory={
+        <List.Dropdown
+          tooltip="Switch category"
+          value={category}
+          onChange={setCategory}
+        >
+        <List.Dropdown.Item title={CATEGORIES.all} value="all" />
+          <List.Dropdown.Item title={CATEGORIES.quick} value="quick" />
+          <List.Dropdown.Item title={CATEGORIES.design} value="design" />
+          <List.Dropdown.Item title={CATEGORIES.video} value="video" />
+          <List.Dropdown.Item title={CATEGORIES.singles} value="singles" />
+        </List.Dropdown>
+      }
+    >
+      {category === "quick" && (
+        <List.Section title="Quick Links">
+          {quick.map((app, idx) => (
             <List.Item
               key={app.title}
-              title={app.title}
+              title={`${idx + 1}. ${app.title}`}
               subtitle={app.variant}
               icon={app.appPath ? { fileIcon: app.appPath } : "app"}
               actions={
@@ -224,6 +285,7 @@ export default function Command() {
                   <Action
                     title="Open"
                     icon={Icon.Launch}
+                    shortcut={{ modifiers: ["cmd"], key: String(idx + 1) }}
                     onAction={() => {
                       try {
                         const p = app.appPath;
@@ -242,7 +304,143 @@ export default function Command() {
             />
           ))}
         </List.Section>
-      ))}
+      )}
+
+      {category === "all" &&
+        Object.entries(allAppsGroups).map(([name, apps]) => (
+          <List.Section key={name} title={name}>
+            {apps.map((app) => (
+              <List.Item
+                key={app.title}
+                title={app.title}
+                subtitle={app.variant}
+                icon={app.appPath ? { fileIcon: app.appPath } : "app"}
+                actions={
+                  <ActionPanel>
+                    <Action
+                      title="Open"
+                      icon={Icon.Launch}
+                      onAction={() => {
+                        try {
+                          const p = app.appPath;
+                          if (!p) {
+                            showToast(Toast.Style.Failure, "Not found", `${app.title} not found`);
+                            return;
+                          }
+                          execSync(`open "${p}"`);
+                        } catch (e) {
+                          showToast(Toast.Style.Failure, "Error", `Could not open ${app.title}`);
+                        }
+                      }}
+                    />
+                  </ActionPanel>
+                }
+              />
+            ))}
+          </List.Section>
+        ))}
+
+      {category === "design" &&
+        Object.entries(orderedDesignGroups).map(([name, apps]) => (
+          <List.Section key={name} title={name}>
+            {apps.map((app) => (
+              <List.Item
+                key={app.title}
+                title={app.title}
+                subtitle={app.variant}
+                icon={app.appPath ? { fileIcon: app.appPath } : "app"}
+                actions={
+                  <ActionPanel>
+                    <Action
+                      title="Open"
+                      icon={Icon.Launch}
+                      onAction={() => {
+                        try {
+                          const p = app.appPath;
+                          if (!p) {
+                            showToast(Toast.Style.Failure, "Not found", `${app.title} not found`);
+                            return;
+                          }
+                          execSync(`open "${p}"`);
+                        } catch (e) {
+                          showToast(Toast.Style.Failure, "Error", `Could not open ${app.title}`);
+                        }
+                      }}
+                    />
+                  </ActionPanel>
+                }
+              />
+            ))}
+          </List.Section>
+        ))}
+
+      {category === "singles" &&
+        singlesGroup.length > 0 && (
+          <List.Section title="Singles">
+            {singlesGroup.map((app) => (
+              <List.Item
+                key={app.title}
+                title={app.title}
+                subtitle={app.variant}
+                icon={app.appPath ? { fileIcon: app.appPath } : "app"}
+                actions={
+                  <ActionPanel>
+                    <Action
+                      title="Open"
+                      icon={Icon.Launch}
+                      onAction={() => {
+                        try {
+                          const p = app.appPath;
+                          if (!p) {
+                            showToast(Toast.Style.Failure, "Not found", `${app.title} not found`);
+                            return;
+                          }
+                          execSync(`open "${p}"`);
+                        } catch (e) {
+                          showToast(Toast.Style.Failure, "Error", `Could not open ${app.title}`);
+                        }
+                      }}
+                    />
+                  </ActionPanel>
+                }
+              />
+            ))}
+          </List.Section>
+        )}
+
+      {category === "video" &&
+        Object.entries(orderedVideoGroups).map(([name, apps]) => (
+          <List.Section key={name} title={name}>
+            {apps.map((app) => (
+              <List.Item
+                key={app.title}
+                title={app.title}
+                subtitle={app.variant}
+                icon={app.appPath ? { fileIcon: app.appPath } : "app"}
+                actions={
+                  <ActionPanel>
+                    <Action
+                      title="Open"
+                      icon={Icon.Launch}
+                      onAction={() => {
+                        try {
+                          const p = app.appPath;
+                          if (!p) {
+                            showToast(Toast.Style.Failure, "Not found", `${app.title} not found`);
+                            return;
+                          }
+                          execSync(`open "${p}"`);
+                        } catch (e) {
+                          showToast(Toast.Style.Failure, "Error", `Could not open ${app.title}`);
+                        }
+                      }}
+                    />
+                  </ActionPanel>
+                }
+              />
+            ))}
+          </List.Section>
+        ))}
     </List>
   );
 }
